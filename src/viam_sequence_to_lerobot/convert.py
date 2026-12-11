@@ -341,7 +341,7 @@ def build_episode(
             try:
                 parts.append(np.stack([pose_state(r.payload) for r in aligned[arm]]))
             except (KeyError, ValueError) as exc:
-                raise EpisodeSkip(f"unusable EndPosition reading: {exc}") from exc
+                raise EpisodeSkip(f"unusable EndPosition reading from {arm!r}: {exc}") from exc
             segments.append((arm, 9))
         for gripper in config.grippers:  # every pose, then every grip: vla:controller's ee-pose row
             parts.append(np.array([[gripper_value(r.payload, config.gripper_key, gripper)]
@@ -652,9 +652,13 @@ def convert(config: ConversionConfig) -> ConversionSummary:
         state_names = action_names = [*STATE_NAMES, *(["gripper"] if config.grippers else [])]
     elif config.action_space == "ee":
         state_names = action_names = [
-            f"{name}.{config.gripper_key}" if name in config.grippers else f"{name}.{n}"
-            for name, width in segments
-            for n in (["_"] if name in config.grippers else STATE_NAMES)
+            n
+            for name, _ in segments
+            for n in (
+                [f"{name}.{config.gripper_key}"]
+                if name in config.grippers
+                else [f"{name}.{s}" for s in STATE_NAMES]
+            )
         ]
     elif len(segments) == 1:
         state_names = action_names = joint_names(state_dim)

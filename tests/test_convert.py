@@ -855,6 +855,8 @@ def test_build_episode_ee_two_arms_puts_poses_then_grips(ee2_export, tmp_path):
             np.testing.assert_allclose(episode.states[row, 9 * i + 3:9 * i + 9], rows, atol=1e-6)
             nxt = ee2_pose(i, tick + 1)
             np.testing.assert_allclose(episode.actions[row, 9 * i:9 * i + 3], [nxt["x"], nxt["y"], nxt["z"]], rtol=1e-6)
+            np.testing.assert_allclose(episode.actions[row, 9 * i + 3:9 * i + 9],
+                                       pose_rotation(nxt).as_matrix()[:2, :].reshape(6), atol=1e-6)
         assert list(episode.states[row, 18:]) == [10.0 * tick, 10.0 * tick + 1]
         assert list(episode.actions[row, 18:]) == [10.0 * (tick + 1), 10.0 * (tick + 1) + 1]
 
