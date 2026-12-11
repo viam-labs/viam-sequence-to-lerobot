@@ -59,6 +59,10 @@ Semantics (run `--help` for all flags):
   tick was dropped by alignment is skipped, because a deployed chunk plays one
   action per tick on a fixed step. Pairs with diff-ik's `servo_trajectory`; a
   client rebuilds the pose with `state_rotation` and `orientation_vector`.
+  With several `--arms`, each arm's 9-dim pose (in that arm's own base frame)
+  comes first, then every gripper's opening: `[pose_0 … pose_{L-1}, grip_0 …
+  grip_{L-1}]`, 9L + L dims with grippers, and each feature name is prefixed
+  with its component.
 
   Rotation takes six dims because no three-number encoding is continuous
   everywhere, and this arm holds its tool within 0.03 rad of π — exactly where
