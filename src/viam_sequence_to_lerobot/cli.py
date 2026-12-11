@@ -117,7 +117,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help="gripper components captured with DoCommand, one per --arm in the same order; each "
         "gripper's position follows its arm's joints (joints action space, next-state actions); "
-        "also works with --action-space ee (one arm)",
+        "also works with --action-space ee (one or more arms)",
     )
     parser.add_argument(
         "--gripper-key",

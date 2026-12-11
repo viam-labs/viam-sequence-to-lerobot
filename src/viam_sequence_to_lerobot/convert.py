@@ -17,8 +17,9 @@ Mapping (Viam capture -> LeRobot feature):
   ``docommand_output.<gripper_key>`` (1 dim) -> ``observation.state``; the next
   tick's state -> ``action``. Frames whose next tick was dropped are skipped,
   because a deployed chunk plays one action per tick on a fixed step.
+  With several arms the row is every arm's pose, then every gripper's value.
 
-Several arms are concatenated in order, each followed by its paired gripper's
+In ``joints`` mode several arms are concatenated in order, each followed by its paired gripper's
 ``docommand_output.<gripper_key>``; ``EpisodeFrames.segments`` records the layout.
 
 Arm readings and the frames of every non-clock camera are matched to each
@@ -105,8 +106,6 @@ class ConversionConfig:
             raise ValueError("action_arm supports a single arm without grippers")
         if multi and self.action_space == "delta-ee":
             raise ValueError("delta-ee supports a single arm without grippers")
-        if self.action_space == "ee" and len(self.arm_components) > 1:
-            raise ValueError("ee supports a single arm, with at most one gripper")
         names = [*self.camera_components, *self.arm_components, *self.grippers]
         if len(set(names)) != len(names):
             raise ValueError(f"camera, arm and gripper names must be distinct: {names}")
@@ -337,15 +336,14 @@ def build_episode(
             [state_delta(poses[i], poses[i + 1]) for i in frame_idx]
         ).astype(np.float32)
     elif config.action_space == "ee":
-        arm = config.arm_components[0]
-        try:
-            poses = np.stack([pose_state(r.payload) for r in aligned[arm]])
-        except (KeyError, ValueError) as exc:
-            raise EpisodeSkip(f"unusable EndPosition reading: {exc}") from exc
-        parts = [poses]
-        segments.append((arm, 9))
-        if config.grippers:
-            gripper = config.grippers[0]
+        parts = []
+        for arm in config.arm_components:
+            try:
+                parts.append(np.stack([pose_state(r.payload) for r in aligned[arm]]))
+            except (KeyError, ValueError) as exc:
+                raise EpisodeSkip(f"unusable EndPosition reading: {exc}") from exc
+            segments.append((arm, 9))
+        for gripper in config.grippers:  # every pose, then every grip: vla:controller's ee-pose row
             parts.append(np.array([[gripper_value(r.payload, config.gripper_key, gripper)]
                                    for r in aligned[gripper]]))
             segments.append((gripper, 1))
@@ -650,8 +648,14 @@ def convert(config: ConversionConfig) -> ConversionSummary:
     segments, state_dim, action_dim = layout
     if config.action_space == "delta-ee":
         state_names, action_names = STATE_NAMES, ACTION_NAMES
-    elif config.action_space == "ee":
+    elif config.action_space == "ee" and len(config.arm_components) == 1:
         state_names = action_names = [*STATE_NAMES, *(["gripper"] if config.grippers else [])]
+    elif config.action_space == "ee":
+        state_names = action_names = [
+            f"{name}.{config.gripper_key}" if name in config.grippers else f"{name}.{n}"
+            for name, width in segments
+            for n in (["_"] if name in config.grippers else STATE_NAMES)
+        ]
     elif len(segments) == 1:
         state_names = action_names = joint_names(state_dim)
     else:

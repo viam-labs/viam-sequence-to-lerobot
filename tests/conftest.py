@@ -215,3 +215,45 @@ def ee_export(tmp_path: Path) -> Path:
     pq.write_table(pa.table(tabular), export_dir / "tabular_data.parquet")
     pq.write_table(pa.table(binary), export_dir / "binary_data.parquet")
     return export_dir
+
+
+EE2_ARMS, EE2_GRIPPERS = ("left-arm", "right-arm"), ("left-gripper", "right-gripper")
+
+
+def ee2_pose(arm: int, tick: int) -> dict:
+    pose = ee_pose(tick)
+    return {**pose, "x": pose["x"] + 1000 * arm, "theta": pose["theta"] - 40 * arm}
+
+
+@pytest.fixture
+def ee2_export(tmp_path: Path) -> Path:
+    """Two arms (EndPosition) and two grippers (DoCommand position = 10 * tick + arm), 12 ticks at 10 Hz, one camera;
+    the right arm has no EndPosition at tick EE_GAP_TICK (alignment drops that tick)."""
+    export_dir = tmp_path / "ee2"
+    export_dir.mkdir()
+    sequences = {"sequence_id": [EE_SEQ], "tags": [["cmd:hand it over"]],
+                 "start_at": [BASE], "end_at": [BASE + timedelta(seconds=2)]}
+    columns = ["sequence_id", "timestamp", "part_id", "component_name", "method_name"]
+    tabular = {k: [] for k in [*columns, "payload"]}
+    binary = {k: [] for k in [*columns, "path"]}
+
+    def add(table, ts, component, method, key, value):
+        for k, v in zip([*columns, key], [EE_SEQ, ts, "part-1", component, method, value]):
+            table[k].append(v)
+
+    for tick in range(EE_TICKS):
+        ts = BASE + timedelta(seconds=0.1 * tick)
+        rel = f"binary_data/{EE_SEQ}/cam/{tick:04d}.jpeg"
+        _write_image(export_dir / rel, tick)
+        add(binary, ts, CAMERA, "GetImages", "path", rel)
+        for i, (arm, gripper) in enumerate(zip(EE2_ARMS, EE2_GRIPPERS)):
+            if not (i == 1 and tick == EE_GAP_TICK):
+                add(tabular, ts + timedelta(milliseconds=1), arm, "EndPosition", "payload",
+                    json.dumps({"pose": ee2_pose(i, tick)}))
+            add(tabular, ts + timedelta(milliseconds=2), gripper, "DoCommand", "payload",
+                json.dumps({"docommand_output": {"position": 10.0 * tick + i, "input": 0.0}}))
+
+    pq.write_table(pa.table(sequences), export_dir / "sequences.parquet")
+    pq.write_table(pa.table(tabular), export_dir / "tabular_data.parquet")
+    pq.write_table(pa.table(binary), export_dir / "binary_data.parquet")
+    return export_dir

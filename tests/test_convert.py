@@ -35,8 +35,11 @@ from conftest import (
     arm_values,
     ARM,
     CAMERA,
+    EE2_ARMS,
+    EE2_GRIPPERS,
     EE_ARM,
     EE_GRIPPER,
+    ee2_pose,
     ee_pose,
     GOOD_SEQ,
     DROPPED_JOINT_TICK,
@@ -805,9 +808,7 @@ def test_build_episode_ee_layout_and_next_state_actions(ee_export, tmp_path):
         assert episode.actions[row, 9] == 10.0 * (tick + 1)
 
 
-def test_config_ee_rejects_two_arms_and_action_arm(ee_export, tmp_path):
-    with pytest.raises(ValueError, match="ee supports"):
-        ee_config(ee_export, tmp_path, arm_components=("a", "b"), grippers=())
+def test_config_ee_rejects_action_arm(ee_export, tmp_path):
     with pytest.raises(ValueError, match="action_arm"):
         ee_config(ee_export, tmp_path, grippers=(), action_arm="leader")
 
@@ -829,3 +830,46 @@ def test_convert_end_to_end_ee(ee_export, tmp_path):
     assert dataset.meta.features["observation.state"]["names"] == names
     assert dataset.meta.features["action"]["names"] == names
     assert dataset[0]["observation.state"].shape == (10,) and dataset[0]["action"].shape == (10,)
+
+
+def ee2_config(ee2_export, tmp_path, **overrides):
+    defaults = dict(export_dir=ee2_export, output_root=tmp_path / "ee2_out", repo_id="test/ee2",
+                    camera_components=(CAMERA,), arm_components=EE2_ARMS, grippers=EE2_GRIPPERS,
+                    action_space="ee", fps=10, min_frames=2)
+    defaults.update(overrides)
+    return ConversionConfig(**defaults)
+
+
+def test_build_episode_ee_two_arms_puts_poses_then_grips(ee2_export, tmp_path):
+    export = load_export(ee2_export)
+    episode = build_episode(export, export.sequences[0], ee2_config(ee2_export, tmp_path))
+    # one arm's gap drops tick 5 for both; frame 4 (next tick 6 across the gap) drops too; tick 11 is only a target
+    kept_ticks = [0, 1, 2, 3, 6, 7, 8, 9, 10]
+    assert episode.states.shape == episode.actions.shape == (len(kept_ticks), 20)
+    assert episode.segments == ((EE2_ARMS[0], 9), (EE2_ARMS[1], 9), (EE2_GRIPPERS[0], 1), (EE2_GRIPPERS[1], 1))
+    for row, tick in enumerate(kept_ticks):
+        for i in range(2):
+            pose = ee2_pose(i, tick)
+            np.testing.assert_allclose(episode.states[row, 9 * i:9 * i + 3], [pose["x"], pose["y"], pose["z"]], rtol=1e-6)
+            rows = pose_rotation(pose).as_matrix()[:2, :].reshape(6)
+            np.testing.assert_allclose(episode.states[row, 9 * i + 3:9 * i + 9], rows, atol=1e-6)
+            nxt = ee2_pose(i, tick + 1)
+            np.testing.assert_allclose(episode.actions[row, 9 * i:9 * i + 3], [nxt["x"], nxt["y"], nxt["z"]], rtol=1e-6)
+        assert list(episode.states[row, 18:]) == [10.0 * tick, 10.0 * tick + 1]
+        assert list(episode.actions[row, 18:]) == [10.0 * (tick + 1), 10.0 * (tick + 1) + 1]
+
+
+def test_convert_ee_two_arms_names_each_segment(ee2_export, tmp_path):
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+    config = ee2_config(ee2_export, tmp_path)
+    convert(config)
+    names = LeRobotDataset(repo_id=config.repo_id, root=config.output_root).meta.features["observation.state"]["names"]
+    assert names == [*(f"left-arm.{n}" for n in STATE_NAMES), *(f"right-arm.{n}" for n in STATE_NAMES),
+                     "left-gripper.position", "right-gripper.position"]
+
+
+def test_config_ee_two_arms_needs_a_gripper_per_arm_or_none(ee2_export, tmp_path):
+    ee2_config(ee2_export, tmp_path, grippers=())  # poses only: fine
+    with pytest.raises(ValueError, match="one per arm"):
+        ee2_config(ee2_export, tmp_path, grippers=("left-gripper",))
