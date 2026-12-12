@@ -345,6 +345,21 @@ def test_image_size_preserves_aspect_ratio(synthetic_export):
     assert _load_image(path, image_size=448).shape == full.shape
 
 
+def test_image_pad_gives_every_camera_one_square_shape(synthetic_export):
+    export = load_export(synthetic_export)
+    path = export.binary_rows(GOOD_SEQ, CAMERA)[0].path  # 32x24
+    scaled = _load_image(path, image_size=16)  # 16 wide, 12 high
+    padded = _load_image(path, image_size=16, pad=True)
+    assert padded.shape == (16, 16, 3)
+    assert (padded[:4] == 0).all(), "black rows on top"
+    assert (padded[4:] == scaled).all(), "the scaled frame sits at the bottom right"
+
+
+def test_image_pad_needs_image_size(synthetic_export, tmp_path):
+    with pytest.raises(ValueError, match="image_pad needs image_size"):
+        make_config(synthetic_export, tmp_path, image_pad=True)
+
+
 def test_downscaled_size_keeps_even_sides_and_never_upscales():
     assert _downscaled_size(1080, 1920, 448) == (252, 448)
     assert _downscaled_size(1280, 720, 448) == (448, 252)

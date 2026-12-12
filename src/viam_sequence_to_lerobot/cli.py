@@ -180,6 +180,12 @@ def build_parser() -> argparse.ArgumentParser:
         "aspect ratio.",
     )
     parser.add_argument(
+        "--image-pad",
+        action="store_true",
+        help="with --image-size N, pad every camera to N x N (black on the left and top), "
+        "for policies that stack cameras into one array (GR00T).",
+    )
+    parser.add_argument(
         "--vcodec",
         metavar="CODEC",
         default="auto",
@@ -235,6 +241,7 @@ def main(argv: list[str] | None = None) -> int:
             tolerance_s=args.tolerance_s,
             min_frames=args.min_frames,
             image_size=args.image_size,
+            image_pad=args.image_pad,
             vcodec=args.vcodec,
             workers=args.workers,
         )
