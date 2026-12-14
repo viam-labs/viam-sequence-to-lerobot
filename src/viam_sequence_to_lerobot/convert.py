@@ -96,6 +96,9 @@ class ConversionConfig:
             raise ValueError(f"image_size must be positive, got {self.image_size}")
         if self.image_pad and self.image_size is None:
             raise ValueError("image_pad needs image_size")
+        if self.image_pad and self.image_size % 2:
+            # The padded frame is image_size square, and yuv420 video wants even sides.
+            raise ValueError(f"image_pad needs an even image_size, got {self.image_size}")
         if self.workers is not None and self.workers < 1:
             raise ValueError(f"workers must be positive, got {self.workers}")
         if not self.arm_components:
@@ -416,7 +419,14 @@ def _downscaled_size(width: int, height: int, longest: int) -> tuple[int, int]:
 def _load_image(path: Path, image_size: int | None = None, pad: bool = False) -> np.ndarray:
     with Image.open(path) as img:
         img = img.convert("RGB")
-        if image_size is not None:
+        if pad:
+            # Fit inside the square, up or down, with the controller's int() sizes (vla image_fit
+            # "pad"), so training sees the geometry inference will.
+            ratio = max(img.width / image_size, img.height / image_size)
+            size = (max(1, int(img.width / ratio)), max(1, int(img.height / ratio)))
+            if size != (img.width, img.height):
+                img = img.resize(size, Image.Resampling.BICUBIC)
+        elif image_size is not None:
             img = img.resize(
                 _downscaled_size(img.width, img.height, image_size),
                 Image.Resampling.BICUBIC,

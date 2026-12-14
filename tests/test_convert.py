@@ -890,3 +890,17 @@ def test_config_ee_two_arms_needs_a_gripper_per_arm_or_none(ee2_export, tmp_path
     ee2_config(ee2_export, tmp_path, grippers=())  # poses only: fine
     with pytest.raises(ValueError, match="one per arm"):
         ee2_config(ee2_export, tmp_path, grippers=("left-gripper",))
+
+
+def test_image_pad_scales_a_small_camera_up_like_the_controller(synthetic_export):
+    export = load_export(synthetic_export)
+    path = export.binary_rows(GOOD_SEQ, CAMERA)[0].path  # 32x24
+    padded = _load_image(path, image_size=64, pad=True)
+    assert padded.shape == (64, 64, 3)
+    assert (padded[:16] == 0).all(), "64x48 after scaling up, black above"
+    assert padded[16:].any()
+
+
+def test_image_pad_needs_an_even_image_size(synthetic_export, tmp_path):
+    with pytest.raises(ValueError, match="even image_size"):
+        make_config(synthetic_export, tmp_path, image_size=227, image_pad=True)

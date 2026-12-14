@@ -182,7 +182,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--image-pad",
         action="store_true",
-        help="with --image-size N, pad every camera to N x N (black on the left and top), "
+        help="with an even --image-size N, fit every camera inside N x N (scaled up or down) and pad "
+        "the rest black on the left and top, as vla image_fit \"pad\" does, "
         "for policies that stack cameras into one array (GR00T).",
     )
     parser.add_argument(
