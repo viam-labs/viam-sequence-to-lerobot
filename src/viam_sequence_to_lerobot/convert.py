@@ -422,10 +422,9 @@ def _load_image(path: Path, image_size: int | None = None, pad: bool = False) ->
         if pad:
             # Fit inside the square, up or down, with the controller's int() sizes (vla image_fit
             # "pad"), so training sees the geometry inference will.
-            ratio = max(img.width / image_size, img.height / image_size)
+            ratio = max(img.width, img.height) / image_size
             size = (max(1, int(img.width / ratio)), max(1, int(img.height / ratio)))
-            if size != (img.width, img.height):
-                img = img.resize(size, Image.Resampling.BICUBIC)
+            img = img.resize(size, Image.Resampling.BICUBIC)
         elif image_size is not None:
             img = img.resize(
                 _downscaled_size(img.width, img.height, image_size),
