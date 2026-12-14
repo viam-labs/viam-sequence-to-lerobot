@@ -117,7 +117,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help="gripper components captured with DoCommand, one per --arm in the same order; each "
         "gripper's position follows its arm's joints (joints action space, next-state actions); "
-        "also works with --action-space ee (one arm)",
+        "also works with --action-space ee (one or more arms)",
     )
     parser.add_argument(
         "--gripper-key",
@@ -134,8 +134,9 @@ def build_parser() -> argparse.ArgumentParser:
         "body-frame delta as [dx,dy,dz] plus an axis-angle rotation (6 dims); "
         "at inference, compose the delta onto the live EndPosition and call "
         "MoveToPosition. ee: state is the absolute EndPosition pose (9 dims) "
-        "plus the gripper (1) when --grippers is set; action is the next "
-        "frame's state, in the same layout (default: %(default)s)",
+        "per arm, every arm's pose first, then one gripper (1) per arm when "
+        "--grippers is set; action is the next frame's state, in the same "
+        "layout (default: %(default)s)",
     )
     parser.add_argument(
         "--action-arm",
