@@ -833,11 +833,7 @@ def test_convert_end_to_end_ee(ee_export, tmp_path):
 
 
 def ee2_config(ee2_export, tmp_path, **overrides):
-    defaults = dict(export_dir=ee2_export, output_root=tmp_path / "ee2_out", repo_id="test/ee2",
-                    camera_components=(CAMERA,), arm_components=EE2_ARMS, grippers=EE2_GRIPPERS,
-                    action_space="ee", fps=10, min_frames=2)
-    defaults.update(overrides)
-    return ConversionConfig(**defaults)
+    return ee_config(ee2_export, tmp_path, **{"arm_components": EE2_ARMS, "grippers": EE2_GRIPPERS, **overrides})
 
 
 def test_build_episode_ee_two_arms_puts_poses_then_grips(ee2_export, tmp_path):
