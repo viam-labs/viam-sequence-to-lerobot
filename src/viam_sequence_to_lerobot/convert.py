@@ -77,6 +77,7 @@ class ConversionConfig:
     tolerance_s: float = 0.05
     min_frames: int = 10
     image_size: int | None = None
+    image_pad: bool = False  # pad to image_size x image_size, black on the left and top
     vcodec: str = "auto"  # lerobot codec name; "auto" prefers a hardware encoder
     workers: int | None = None  # writer processes; None picks from the codec and core count
 
@@ -93,6 +94,11 @@ class ConversionConfig:
             raise ValueError("action_arm requires action_space='joints'")
         if self.image_size is not None and self.image_size < 1:
             raise ValueError(f"image_size must be positive, got {self.image_size}")
+        if self.image_pad and self.image_size is None:
+            raise ValueError("image_pad needs image_size")
+        if self.image_pad and self.image_size % 2:
+            # The padded frame is image_size square, and yuv420 video wants even sides.
+            raise ValueError(f"image_pad needs an even image_size, got {self.image_size}")
         if self.workers is not None and self.workers < 1:
             raise ValueError(f"workers must be positive, got {self.workers}")
         if not self.arm_components:
@@ -410,15 +416,29 @@ def _downscaled_size(width: int, height: int, longest: int) -> tuple[int, int]:
     return even(width * scale), even(height * scale)
 
 
-def _load_image(path: Path, image_size: int | None = None) -> np.ndarray:
+def _load_image(path: Path, image_size: int | None = None, pad: bool = False) -> np.ndarray:
     with Image.open(path) as img:
         img = img.convert("RGB")
-        if image_size is not None:
+        if pad:
+            # Fit inside the square, up or down, with the controller's int() sizes (vla image_fit
+            # "pad"), so training sees the geometry inference will.
+            ratio = max(img.width, img.height) / image_size
+            size = (max(1, int(img.width / ratio)), max(1, int(img.height / ratio)))
+            img = img.resize(size, Image.Resampling.BICUBIC)
+        elif image_size is not None:
             img = img.resize(
                 _downscaled_size(img.width, img.height, image_size),
                 Image.Resampling.BICUBIC,
             )
-        return np.asarray(img)
+        arr = np.asarray(img)
+    if not pad:
+        return arr
+    # One square shape for every camera (GR00T stacks its cameras into one array). Black on the
+    # left and top, as lerobot's resize_with_pad and vla's image_fit "pad" place it.
+    out = np.zeros((image_size, image_size, 3), dtype=np.uint8)
+    h, w = arr.shape[:2]
+    out[image_size - h :, image_size - w :] = arr
+    return out
 
 
 def _build_features(
@@ -518,7 +538,7 @@ def _write_episodes(
             for i in range(episode.n_frames):
                 frame_images = {}
                 for camera in config.camera_components:
-                    image = _load_image(episode.images[camera][i], config.image_size)
+                    image = _load_image(episode.images[camera][i], config.image_size, config.image_pad)
                     if image.shape != image_shapes[camera]:
                         break
                     frame_images[camera_feature_key(camera)] = image
@@ -671,7 +691,7 @@ def convert(config: ConversionConfig) -> ConversionSummary:
     summary.segments = segments  # set here: merge() of the shard summaries does not carry it
 
     image_shapes = {
-        camera: _load_image(episodes[0].images[camera][0], config.image_size).shape
+        camera: _load_image(episodes[0].images[camera][0], config.image_size, config.image_pad).shape
         for camera in config.camera_components
     }
     features = _build_features(state_names, action_names, image_shapes)
