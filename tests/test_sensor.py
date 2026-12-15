@@ -33,14 +33,14 @@ def test_one_frame_per_decision_with_the_next_decision_as_its_action(sensor_expo
 
 def test_convert_writes_separate_state_and_action_names_and_min_frames_applies(sensor_export, tmp_path):
     summary = convert(sensor_config(sensor_export, tmp_path, workers=1, vcodec="libsvtav1"))
-    assert (summary.episodes_written, summary.frames_written) == (1, 6)
+    assert (summary.episodes_written, summary.frames_written) == (1, 7)
     features = json.loads((tmp_path / "out" / "meta" / "info.json").read_text())["features"]
     assert features["observation.state"]["names"] == list(NAMES["state_names"])
     assert features["action"]["names"] == list(NAMES["action_names"])
     assert (features["observation.state"]["shape"], features["action"]["shape"]) == ([4], [3])
     assert "observation.images.top_cam" in features
-    with pytest.raises(ValueError, match=r"only 6 frames \(min 7\)"):
-        convert(sensor_config(sensor_export, tmp_path, output_root=tmp_path / "out2", min_frames=7))
+    with pytest.raises(ValueError, match=r"only 7 frames \(min 8\)"):
+        convert(sensor_config(sensor_export, tmp_path, output_root=tmp_path / "out2", min_frames=8))
 
 
 def test_names_must_match_the_widths_and_keys_must_exist(sensor_export, tmp_path):
