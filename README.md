@@ -112,7 +112,7 @@ no frame. `--fps` is then a nominal label.
       --state-keys pusher goal --state-names pusher_x pusher_y goal_x goal_y \
       --action-key decision --action-names mode dx dy --min-frames 1 ...
 
-A sensor takes exactly one camera and no `--arm`, `--gripper` or `--action-arm`.
+A sensor takes exactly one camera and no `--arm`, `--grippers` or `--action-arm`.
 
 ## After: fine-tune and deploy
 

@@ -58,7 +58,30 @@ def test_names_must_match_the_widths_and_keys_must_exist(sensor_export, tmp_path
     (dict(arm_components=("xarm",)), "replaces the arms"),
     (dict(camera_components=(TOP_CAM, "wrist")), "one camera"),
     (dict(sensor=None), "need a sensor"),
+    (dict(action_space="ee"), "no action_space"),
+    (dict(task_prefixes=("",)), "non-empty"),
+    (dict(workers=0), "workers must be positive"),
+    (dict(image_size=0), "image_size must be positive"),
+    (dict(image_size=5, image_pad=True), "even image_size"),
+    (dict(action_space="bogus"), "action_space must be"),
 ])
 def test_sensor_config_is_checked(tmp_path, bad, msg):
     with pytest.raises(ValueError, match=msg):
         sensor_config(tmp_path, tmp_path, **bad)
+
+
+def test_uneven_lengths_within_an_episode_name_the_sequence(sensor_export, tmp_path):
+    export = load_export(sensor_export)
+    seq = export.sequences[0]
+    export.tabular_by_sequence[seq.sequence_id][20].payload["readings"]["decision"] = [0.0, 0.02]  # run3's action
+    with pytest.raises(EpisodeSkip, match=rf"action_key values change length.*{seq.sequence_id}"):
+        build_episode(export, seq, sensor_config(sensor_export, tmp_path))
+
+
+def test_a_null_state_in_the_last_run_is_skipped_like_any_other(sensor_export, tmp_path):
+    export = load_export(sensor_export)
+    seq = export.sequences[0]
+    for row in export.tabular_by_sequence[seq.sequence_id][-5:]:  # run11, the last
+        row.payload["readings"]["pusher"] = None
+    with pytest.raises(EpisodeSkip, match="null"):
+        build_episode(export, seq, sensor_config(sensor_export, tmp_path))

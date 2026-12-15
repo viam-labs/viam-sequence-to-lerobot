@@ -95,18 +95,6 @@ class ConversionConfig:
     def __post_init__(self) -> None:
         if not self.camera_components:
             raise ValueError("At least one camera component is required")
-        if self.sensor is not None:
-            if not (self.state_keys and self.state_names and self.action_key and self.action_names):
-                raise ValueError("a sensor source needs state_keys, state_names, action_key and action_names")
-            if self.arm_components or self.grippers or self.action_arm is not None:
-                raise ValueError("a sensor source replaces the arms: give no arm_components, grippers or action_arm")
-            if len(self.camera_components) != 1:
-                raise ValueError("decision frames take one camera")
-            if self.sensor in self.camera_components:
-                raise ValueError(f"sensor and camera names must differ: {self.sensor!r}")
-            return
-        if self.state_keys or self.state_names or self.action_key or self.action_names:
-            raise ValueError("state_keys, state_names, action_key and action_names need a sensor")
         if not self.task_prefixes or not all(self.task_prefixes):
             raise ValueError("--task-prefix must be non-empty; an empty prefix matches every tag")
         if self.action_space not in ("joints", "delta-ee", "ee"):
@@ -124,6 +112,20 @@ class ConversionConfig:
             raise ValueError(f"image_pad needs an even image_size, got {self.image_size}")
         if self.workers is not None and self.workers < 1:
             raise ValueError(f"workers must be positive, got {self.workers}")
+        if self.sensor is not None:
+            if not (self.state_keys and self.state_names and self.action_key and self.action_names):
+                raise ValueError("a sensor source needs state_keys, state_names, action_key and action_names")
+            if self.action_space != "joints":
+                raise ValueError("a sensor source takes no action_space (leave it at 'joints')")
+            if self.arm_components or self.grippers or self.action_arm is not None:
+                raise ValueError("a sensor source replaces the arms: give no arm_components, grippers or action_arm")
+            if len(self.camera_components) != 1:
+                raise ValueError("decision frames take one camera")
+            if self.sensor in self.camera_components:
+                raise ValueError(f"sensor and camera names must differ: {self.sensor!r}")
+            return
+        if self.state_keys or self.state_names or self.action_key or self.action_names:
+            raise ValueError("state_keys, state_names, action_key and action_names need a sensor")
         if not self.arm_components:
             raise ValueError("At least one arm component is required")
         if self.grippers and len(self.grippers) != len(self.arm_components):
@@ -305,10 +307,10 @@ def decision_frames(readings, frame_times, config: ConversionConfig, sequence_id
             j += 1
         f = bisect_right(frame_times, readings[j - 1][0]) - 1
         nxt = reading_values(readings[j][1], (config.action_key,), config.sensor) if j < len(readings) else None
-        if j == len(readings):
-            pass  # the last state: nothing was decided from it
-        elif state is None:
+        if state is None:
             raise EpisodeSkip(f"a settled reading has a null {' or '.join(map(repr, keys))}")
+        elif j == len(readings):
+            pass  # the last state: nothing was decided from it
         elif f < 0 or frame_times[f] < t0:
             logger.info("Sequence %s: dropped the decision at t=%.3f: no frame in its window", sequence_id, t0)
         elif nxt is None:
@@ -328,6 +330,10 @@ def _decision_episode(export: SequenceExport, sequence: Sequence, config: Conver
     frames = decision_frames(readings, [r.timestamp for r in camera_rows], config, sequence.sequence_id)
     if not frames:
         raise EpisodeSkip("no decision frames")
+    for what, i in (("state_keys", 0), ("action_key", 1)):
+        if len({len(f[i]) for f in frames}) > 1:
+            raise EpisodeSkip(f"sensor {config.sensor!r}: {what} values change length within the sequence "
+                              f"{sequence.sequence_id}")
     states = np.array([s for s, _, _ in frames], dtype=np.float32)
     actions = np.array([a for _, a, _ in frames], dtype=np.float32)
     for what, arr, names in (("state", states, config.state_names), ("action", actions, config.action_names)):

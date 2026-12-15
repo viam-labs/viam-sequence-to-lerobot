@@ -253,6 +253,7 @@ SENSOR_RUNS = [
     (True, [0.135, 0.0], STEP2, 5, []),  # run6: settled right after run5, and no frame in its window
     (False, [0.135, 0.0], STEP3, 15, [7]),  # run7
     (True, [0.153, 0.0], STEP3, 5, [2]),  # run8
+    (False, [0.153, 0.0], STEP3, 4, [1]),  # run8b: the repeated step's move: the old `pusher`, the same `decision`, unsettled
     (True, [0.171, 0.0], STEP3, 5, [1]),  # run9: an equal step in a capture gap: only `pusher` differs from run8
     (True, [0.171, 0.0], STEP4, 5, [3]),  # run10: a step that didn't move the pusher: only `decision` differs
     (True, [0.171, 0.02], STEP5, 5, [2]),  # run11: the last state, nothing decided after it
@@ -261,7 +262,7 @@ SENSOR_RUNS = [
 # run11 (the last) are dropped.
 SENSOR_FRAMES = [([0.07, 0.03, *GOAL], REPOSITION, "run1-3"), ([0.095, 0.0, *GOAL], STEP1, "run3-2"),
                  ([0.115, 0.0, *GOAL], STEP2, "run5-2"), ([0.153, 0.0, *GOAL], STEP3, "run8-2"),
-                 ([0.171, 0.0, *GOAL], STEP4, "run9-1"), ([0.171, 0.0, *GOAL], STEP5, "run10-3")]
+                 ([0.171, 0.0, *GOAL], STEP4, "run10-1"), ([0.171, 0.0, *GOAL], STEP5, "run11-3")]
 
 
 @pytest.fixture
