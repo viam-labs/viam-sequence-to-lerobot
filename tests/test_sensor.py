@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 
 import numpy as np
@@ -84,4 +85,25 @@ def test_a_null_state_in_the_last_run_is_skipped_like_any_other(sensor_export, t
     for row in export.tabular_by_sequence[seq.sequence_id][-5:]:  # run11, the last
         row.payload["readings"]["pusher"] = None
     with pytest.raises(EpisodeSkip, match="null"):
+        build_episode(export, seq, sensor_config(sensor_export, tmp_path))
+
+
+def _append_reading(export, seq, payload):
+    rows = export.tabular_by_sequence[seq.sequence_id]
+    rows.append(dataclasses.replace(rows[-1], timestamp=rows[-1].timestamp + 0.1, payload={"readings": payload}))
+
+
+def test_a_trailing_reading_without_the_action_key_ends_the_sequence(sensor_export, tmp_path):
+    export = load_export(sensor_export)
+    seq = export.sequences[0]
+    _append_reading(export, seq, {"episode": 1, "step": 0, "settled": False, "sequences": []})  # next episode's first
+    episode = build_episode(export, seq, sensor_config(sensor_export, tmp_path))
+    np.testing.assert_allclose(episode.actions, [a for _, a, _ in SENSOR_FRAMES], rtol=1e-6)
+
+
+def test_a_missing_action_key_before_the_last_reading_still_raises(sensor_export, tmp_path):
+    export = load_export(sensor_export)
+    seq = export.sequences[0]
+    del export.tabular_by_sequence[seq.sequence_id][20].payload["readings"]["decision"]  # mid-sequence
+    with pytest.raises(ValueError, match="decision"):
         build_episode(export, seq, sensor_config(sensor_export, tmp_path))

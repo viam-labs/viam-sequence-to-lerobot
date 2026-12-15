@@ -291,7 +291,8 @@ def decision_frames(readings, frame_times, config: ConversionConfig, sequence_id
     its first and last readings (the hold after the settle), and the action from the first reading after it
     (the action key is set when the decision is made and kept through the move and the next settle). A run with
     no reading after it (the episode's last state) has no action and is dropped; so is a run with no frame or a
-    null action, with a log line.
+    null action, with a log line. A sequence can end with the next episode's first reading, which carries no
+    action: a last reading without the action key is not a decision, so the run before it is the last state.
     """
     keys, out, i = config.state_keys, [], 0
     while i < len(readings):
@@ -306,6 +307,8 @@ def decision_frames(readings, frame_times, config: ConversionConfig, sequence_id
                and readings[j][1].get(config.action_key) == action):
             j += 1
         f = bisect_right(frame_times, readings[j - 1][0]) - 1
+        if j == len(readings) - 1 and config.action_key not in readings[j][1]:
+            j = len(readings)  # the next episode's first reading: this run is the last state
         nxt = reading_values(readings[j][1], (config.action_key,), config.sensor) if j < len(readings) else None
         if state is None:
             raise EpisodeSkip(f"a settled reading has a null {' or '.join(map(repr, keys))}")
