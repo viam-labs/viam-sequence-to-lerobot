@@ -232,3 +232,68 @@ def ee_export(tmp_path: Path) -> Path:
 @pytest.fixture
 def ee2_export(tmp_path: Path) -> Path:
     return _ee_export(tmp_path / "ee2", EE2_ARMS, EE2_GRIPPERS, "hand it over")
+
+
+SENSOR_SEQ = "77777777-7777-7777-7777-777777777777"
+SENSOR, TOP_CAM = "push-state", "top-cam"
+GOAL = [0.25, 0.0]
+REPOSITION, STEP1, STEP2, STEP3 = [1.0, 0.025, -0.03], [0.0, 0.02, 0.0], [0.0, 0.019, 0.001], [0.0, 0.018, 0.0]
+STEP4, STEP5 = [0.0, 0.0, 0.02], [0.0, 0.02, 0.02]
+# push-planner's push-state readings, 10 Hz, in its publish order: (settled, pusher, decision, readings, offsets of
+# the run's readings that a top-cam frame follows by 30 ms). A decision is set before its move and kept through
+# the next settle; a reposition does not advance `step`.
+SENSOR_RUNS = [
+    (False, None, None, 2, []),  # run0: before the start pose
+    (True, [0.07, 0.03], None, 5, [1, 3]),  # run1: the start; two frames in the hold, the last is its image
+    (False, [0.07, 0.03], REPOSITION, 8, [4]),  # run2: the reposition's move (frames mid-move are never used)
+    (True, [0.095, 0.0], REPOSITION, 5, [2]),  # run3
+    (False, [0.095, 0.0], STEP1, 15, [7]),  # run4
+    (True, [0.115, 0.0], STEP1, 5, [2, 4]),  # run5: step 2's move fell in a capture gap; frame 4 is 30 ms after
+    # its last reading, outside its window, so its image is run5-2
+    (True, [0.135, 0.0], STEP2, 5, []),  # run6: settled right after run5, and no frame in its window
+    (False, [0.135, 0.0], STEP3, 15, [7]),  # run7
+    (True, [0.153, 0.0], STEP3, 5, [2]),  # run8
+    (True, [0.171, 0.0], STEP3, 5, [1]),  # run9: an equal step in a capture gap: only `pusher` differs from run8
+    (True, [0.171, 0.0], STEP4, 5, [3]),  # run10: a step that didn't move the pusher: only `decision` differs
+    (True, [0.171, 0.02], STEP5, 5, [2]),  # run11: the last state, nothing decided after it
+]
+# Frames: run1, run3, run5, run8, run9 and run10, each with the decision of the run after it; run6 (no frame) and
+# run11 (the last) are dropped.
+SENSOR_FRAMES = [([0.07, 0.03, *GOAL], REPOSITION, "run1-3"), ([0.095, 0.0, *GOAL], STEP1, "run3-2"),
+                 ([0.115, 0.0, *GOAL], STEP2, "run5-2"), ([0.153, 0.0, *GOAL], STEP3, "run8-2"),
+                 ([0.171, 0.0, *GOAL], STEP4, "run9-1"), ([0.171, 0.0, *GOAL], STEP5, "run10-3")]
+
+
+@pytest.fixture
+def sensor_export(tmp_path: Path) -> Path:
+    """One push episode recorded as push-planner records it: top-cam GetImages and push-state Readings."""
+    export_dir = tmp_path / "sensor"
+    export_dir.mkdir()
+    sequences = {"sequence_id": [SENSOR_SEQ], "tags": [["task:push the block to the goal", "seed:8000", "trial:0"]],
+                 "start_at": [BASE], "end_at": [BASE + timedelta(seconds=10)]}
+    columns = ["sequence_id", "timestamp", "part_id", "component_name", "method_name"]
+    tabular = {k: [] for k in [*columns, "payload"]}
+    binary = {k: [] for k in [*columns, "path"]}
+
+    def add(table, ts, component, method, key, value):
+        for k, v in zip([*columns, key], [SENSOR_SEQ, ts, "part-1", component, method, value]):
+            table[k].append(v)
+
+    n, step = 0, 0
+    for r, (settled, pusher, decision, count, frames) in enumerate(SENSOR_RUNS):
+        step += bool(settled and decision and decision[0] == 0.0)  # the settle after a step
+        for k in range(count):
+            ts = BASE + timedelta(seconds=0.1 * n)
+            reading = {"pusher": pusher, "goal": GOAL, "decision": decision, "settled": settled, "step": step,
+                       "sequences": []}
+            add(tabular, ts, SENSOR, "Readings", "payload", json.dumps({"readings": reading}))
+            if k in frames:
+                rel = f"binary_data/{SENSOR_SEQ}/cam/run{r}-{k}.jpeg"
+                _write_image(export_dir / rel, n)
+                add(binary, ts + timedelta(milliseconds=30), TOP_CAM, "GetImages", "path", rel)
+            n += 1
+
+    pq.write_table(pa.table(sequences), export_dir / "sequences.parquet")
+    pq.write_table(pa.table(tabular), export_dir / "tabular_data.parquet")
+    pq.write_table(pa.table(binary), export_dir / "binary_data.parquet")
+    return export_dir

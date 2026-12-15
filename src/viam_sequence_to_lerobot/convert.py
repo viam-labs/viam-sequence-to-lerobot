@@ -19,6 +19,10 @@ Mapping (Viam capture -> LeRobot feature):
   because a deployed chunk plays one action per tick on a fixed step.
   With several arms the row is every arm's pose, then every gripper's value.
 
+With ``sensor`` set, state and action come from one sensor's ``Readings`` instead of an arm, one frame per
+decision (see ``decision_frames``): ``state_keys`` concatenated -> ``observation.state``, the next decision's
+``action_key`` -> ``action``, each named by ``state_names`` / ``action_names``. ``fps`` is then only a label.
+
 In ``joints`` mode several arms are concatenated in order, each followed by its paired gripper's
 ``docommand_output.<gripper_key>``; ``EpisodeFrames.segments`` records the layout.
 
@@ -39,6 +43,7 @@ import multiprocessing
 import os
 import shutil
 import tempfile
+from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -80,10 +85,28 @@ class ConversionConfig:
     image_pad: bool = False  # pad to image_size x image_size, black on the left and top
     vcodec: str = "auto"  # lerobot codec name; "auto" prefers a hardware encoder
     workers: int | None = None  # writer processes; None picks from the codec and core count
+    # A sensor source (decision frames) in place of the arms: Readings keys and the names of their values.
+    sensor: str | None = None
+    state_keys: tuple[str, ...] = ()
+    state_names: tuple[str, ...] = ()
+    action_key: str | None = None
+    action_names: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.camera_components:
             raise ValueError("At least one camera component is required")
+        if self.sensor is not None:
+            if not (self.state_keys and self.state_names and self.action_key and self.action_names):
+                raise ValueError("a sensor source needs state_keys, state_names, action_key and action_names")
+            if self.arm_components or self.grippers or self.action_arm is not None:
+                raise ValueError("a sensor source replaces the arms: give no arm_components, grippers or action_arm")
+            if len(self.camera_components) != 1:
+                raise ValueError("decision frames take one camera")
+            if self.sensor in self.camera_components:
+                raise ValueError(f"sensor and camera names must differ: {self.sensor!r}")
+            return
+        if self.state_keys or self.state_names or self.action_key or self.action_names:
+            raise ValueError("state_keys, state_names, action_key and action_names need a sensor")
         if not self.task_prefixes or not all(self.task_prefixes):
             raise ValueError("--task-prefix must be non-empty; an empty prefix matches every tag")
         if self.action_space not in ("joints", "delta-ee", "ee"):
@@ -233,6 +256,87 @@ def gripper_value(payload: dict, key: str, component: str) -> float:
         ) from exc
 
 
+SETTLED_KEY = "settled"  # push-planner's push-state: true once the state after a move is read
+
+
+def reading_values(reading: dict, keys, component: str) -> list[float] | None:
+    """The values under ``keys``, concatenated (a number or a list of numbers each); None if any is null.
+
+    Raises:
+        ValueError: if a key is missing or holds anything else (a config error, not skipped).
+    """
+    out = []
+    for key in keys:
+        if key not in reading:
+            raise ValueError(f"sensor {component!r}: no {key!r} in Readings {sorted(reading)}")
+        value = reading[key]
+        if value is None:
+            return None
+        values = value if isinstance(value, list) else [value]
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
+            raise ValueError(f"sensor {component!r}: {key!r} is not numeric: {value!r}")
+        out += [float(v) for v in values]
+    return out
+
+
+def decision_frames(readings, frame_times, config: ConversionConfig, sequence_id: str = "") -> list:
+    """One frame per decision: [(state, action, frame index)].
+
+    ``readings`` are one sequence's [(timestamp, Readings dict)] in time order, ``frame_times`` its camera
+    timestamps, sorted. A run is consecutive settled readings with the same state and action values; a change
+    of either starts a new run, so a capture gap that swallowed a move's unsettled readings cannot merge two
+    decisions. Each run is one frame: the state from its first reading, the image the last camera frame between
+    its first and last readings (the hold after the settle), and the action from the first reading after it
+    (the action key is set when the decision is made and kept through the move and the next settle). A run with
+    no reading after it (the episode's last state) has no action and is dropped; so is a run with no frame or a
+    null action, with a log line.
+    """
+    keys, out, i = config.state_keys, [], 0
+    while i < len(readings):
+        t0, r = readings[i]
+        if not r.get(SETTLED_KEY):
+            i += 1
+            continue
+        state, action = reading_values(r, keys, config.sensor), r.get(config.action_key)
+        j = i + 1
+        while (j < len(readings) and readings[j][1].get(SETTLED_KEY)
+               and reading_values(readings[j][1], keys, config.sensor) == state
+               and readings[j][1].get(config.action_key) == action):
+            j += 1
+        f = bisect_right(frame_times, readings[j - 1][0]) - 1
+        nxt = reading_values(readings[j][1], (config.action_key,), config.sensor) if j < len(readings) else None
+        if j == len(readings):
+            pass  # the last state: nothing was decided from it
+        elif state is None:
+            raise EpisodeSkip(f"a settled reading has a null {' or '.join(map(repr, keys))}")
+        elif f < 0 or frame_times[f] < t0:
+            logger.info("Sequence %s: dropped the decision at t=%.3f: no frame in its window", sequence_id, t0)
+        elif nxt is None:
+            logger.info("Sequence %s: dropped the decision at t=%.3f: null %r", sequence_id, t0, config.action_key)
+        else:
+            out.append((state, nxt, f))
+        i = j
+    return out
+
+
+def _decision_episode(export: SequenceExport, sequence: Sequence, config: ConversionConfig, task: str,
+                      camera_rows: list) -> EpisodeFrames:
+    rows = export.tabular_rows(sequence.sequence_id, config.sensor, "Readings")
+    if not rows:
+        raise EpisodeSkip(f"no Readings from {config.sensor!r}")
+    readings = [(r.timestamp, r.payload.get("readings", r.payload)) for r in rows]
+    frames = decision_frames(readings, [r.timestamp for r in camera_rows], config, sequence.sequence_id)
+    if not frames:
+        raise EpisodeSkip("no decision frames")
+    states = np.array([s for s, _, _ in frames], dtype=np.float32)
+    actions = np.array([a for _, a, _ in frames], dtype=np.float32)
+    for what, arr, names in (("state", states, config.state_names), ("action", actions, config.action_names)):
+        if arr.shape[1] != len(names):
+            raise ValueError(f"{what} has {arr.shape[1]} values but {len(names)} names: {list(names)}")
+    return EpisodeFrames(sequence=sequence, task=task, states=states, actions=actions,
+                         images={config.clock_camera: [camera_rows[f].path for _, _, f in frames]})
+
+
 def joint_names(n_joints: int) -> list[str]:
     return [f"joint_{i}" for i in range(n_joints)]
 
@@ -281,6 +385,8 @@ def build_episode(
     for name, rows in camera_rows.items():
         if not rows:
             raise EpisodeSkip(f"no frames from camera {name!r}")
+    if config.sensor is not None:
+        return _decision_episode(export, sequence, config, task, camera_rows[config.clock_camera])
     delta_ee = config.action_space == "delta-ee"
     pose_mode = config.action_space in ("delta-ee", "ee")
     # Each tabular stream is keyed by its component name, so rate warnings and skips name it.
@@ -666,7 +772,9 @@ def convert(config: ConversionConfig) -> ConversionSummary:
         raise ValueError(f"No convertible episodes found in the export ({detail or 'no sequences'})")
     assert layout is not None
     segments, state_dim, action_dim = layout
-    if config.action_space == "delta-ee":
+    if config.sensor is not None:
+        state_names, action_names = list(config.state_names), list(config.action_names)
+    elif config.action_space == "delta-ee":
         state_names, action_names = STATE_NAMES, ACTION_NAMES
     elif config.action_space == "ee" and len(config.arm_components) == 1:
         state_names = action_names = [*STATE_NAMES, *(["gripper"] if config.grippers else [])]
