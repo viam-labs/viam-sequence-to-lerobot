@@ -106,10 +106,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--arm",
         metavar="COMPONENT",
         nargs="+",
-        default=["xarm"],
+        default=None,
         help="Viam arm component(s) whose JointPositions become observation.state and action; "
-        "several arms are concatenated in order (default: xarm)",
+        "several arms are concatenated in order (default: xarm, or none with --sensor)",
     )
+    parser.add_argument(
+        "--sensor",
+        metavar="COMPONENT",
+        default=None,
+        help="a sensor whose captured Readings give state and action in place of an arm, one frame per "
+        "decision: each run of settled readings is a frame, its action the next decision (needs --state-keys, "
+        "--state-names, --action-key, --action-names and one --camera; --fps is then only a label)",
+    )
+    parser.add_argument("--state-keys", nargs="+", default=[], metavar="KEY",
+                        help="Readings keys concatenated into observation.state, e.g. pusher goal")
+    parser.add_argument("--state-names", nargs="+", default=[], metavar="NAME",
+                        help="one name per state value, e.g. pusher_x pusher_y goal_x goal_y")
+    parser.add_argument("--action-key", default=None, metavar="KEY",
+                        help="the Readings key holding each decision, e.g. decision")
+    parser.add_argument("--action-names", nargs="+", default=[], metavar="NAME",
+                        help="one name per action value, e.g. mode dx dy")
     parser.add_argument(
         "--grippers",
         metavar="COMPONENT",
@@ -233,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
             task=args.task,
             task_prefixes=tuple(args.task_prefixes or ("cmd:", "task:")),
             camera_components=tuple(args.cameras) if args.cameras else ("webcam-teleop",),
-            arm_components=tuple(args.arm),
+            arm_components=tuple(args.arm if args.arm is not None else [] if args.sensor else ["xarm"]),
             grippers=tuple(args.grippers),
             gripper_key=args.gripper_key,
             action_space=args.action_space,
@@ -245,6 +261,11 @@ def main(argv: list[str] | None = None) -> int:
             image_pad=args.image_pad,
             vcodec=args.vcodec,
             workers=args.workers,
+            sensor=args.sensor,
+            state_keys=tuple(args.state_keys),
+            state_names=tuple(args.state_names),
+            action_key=args.action_key,
+            action_names=tuple(args.action_names),
         )
         summary = convert(config)
     except (FileNotFoundError, NotADirectoryError, ValueError) as exc:

@@ -99,6 +99,21 @@ Semantics (run `--help` for all flags):
   workers roughly halve the run on an M-series Mac. Pass `--workers N` to
   override.
 
+### State and action from a sensor (draft)
+
+A robot whose state isn't an arm, such as push-planner's `push-state`, can supply state and action as named
+keys of one sensor's Readings. Naming a sensor turns on decision-frame mode: one frame per decision, not per
+camera tick. Settled readings (`settled: true`) with equal state and action values form a run. The run's image is
+the last camera frame from its first reading to its last. Its state comes from its first reading, and its action
+is the action key of the first reading after it. The last run has no action and is dropped, and so is a run with
+no frame. `--fps` is then a nominal label.
+
+    viam-seq-to-lerobot <export_dir> --camera top-cam --sensor push-state \
+      --state-keys pusher goal --state-names pusher_x pusher_y goal_x goal_y \
+      --action-key decision --action-names mode dx dy --min-frames 1 ...
+
+A sensor takes exactly one camera and no `--arm`, `--gripper` or `--action-arm`.
+
 ## After: fine-tune and deploy
 
 ```sh

@@ -104,3 +104,13 @@ def test_arms_and_grippers(synthetic_export, tmp_path, monkeypatch):
     assert config.arm_components == ("left-arm", "right-arm")
     assert config.grippers == ("left-gripper", "right-gripper")
     assert config.gripper_key == "width"
+
+
+def test_sensor_flags_replace_the_default_arm(synthetic_export, tmp_path, monkeypatch):
+    config = run_main(synthetic_export, tmp_path, monkeypatch, "--camera", "top-cam", "--sensor", "push-state",
+                      "--state-keys", "pusher", "goal", "--state-names", "pusher_x", "pusher_y", "goal_x", "goal_y",
+                      "--action-key", "decision", "--action-names", "mode", "dx", "dy", "--min-frames", "1")
+    assert (config.sensor, config.arm_components, config.min_frames) == ("push-state", (), 1)
+    assert config.state_keys == ("pusher", "goal") and config.action_key == "decision"
+    assert config.state_names == ("pusher_x", "pusher_y", "goal_x", "goal_y") and config.action_names == ("mode", "dx", "dy")
+    assert run_main(synthetic_export, tmp_path, monkeypatch).arm_components == ("xarm",)  # unchanged without it
