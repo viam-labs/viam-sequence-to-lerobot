@@ -7,7 +7,8 @@ import logging
 import sys
 from pathlib import Path
 
-from .convert import LOG_DATEFMT, LOG_FORMAT, ConversionConfig, convert
+from .convert import DEFAULT_ARMS, DEFAULT_CAMERAS, LOG_DATEFMT, LOG_FORMAT, ConversionConfig, convert
+from .layout import Layout
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +19,7 @@ example:
       --output-root ~/datasets/open-box-lerobot
 
 Each Viam sequence becomes one episode. Its task is the value of its
---task-prefix tag (default cmd: or task:), falling back to --task. The camera stream
+--task-prefix tag (default cmd: or task:), falling back to --task. By default, the first camera
 provides the frame clock; arm readings are matched to each frame by nearest
 timestamp. With --action-space joints (default), observation.state is the
 joint angles at each frame and action is the joint angles at the next frame.
@@ -92,6 +93,10 @@ def build_parser() -> argparse.ArgumentParser:
         "(default: viam/<export dir name>)",
     )
     parser.add_argument(
+        "--layout", type=Path, metavar="JSON",
+        help="read camera aliases and ordered tabular fields from JSON, sampling at --fps",
+    )
+    parser.add_argument(
         "--camera",
         metavar="COMPONENT",
         action="append",
@@ -106,7 +111,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--arm",
         metavar="COMPONENT",
         nargs="+",
-        default=["xarm"],
+        default=list(DEFAULT_ARMS),
         help="Viam arm component(s) whose JointPositions become observation.state and action; "
         "several arms are concatenated in order (default: xarm)",
     )
@@ -150,7 +155,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--fps",
         type=int,
         default=10,
-        help="capture rate of the export in frames per second; stored in the "
+        help="capture rate or the resampling rate with --layout, stored in the "
         "dataset metadata and used to time video playback during training "
         "(default: %(default)s)",
     )
@@ -161,7 +166,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.05,
         help="maximum clock offset allowed when matching an arm reading or a "
         "non-clock camera frame to a clock tick; ticks with no match within "
-        "this window are dropped (default: %(default)s)",
+        "this window are dropped, or the entire episode with --layout (default: %(default)s)",
     )
     parser.add_argument(
         "--min-frames",
@@ -214,7 +219,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format=LOG_FORMAT,
@@ -226,13 +232,17 @@ def main(argv: list[str] | None = None) -> int:
     repo_id = args.repo_id or f"viam/{export_dir.name}"
 
     try:
+        # argparse reuses the default list only when --arm was omitted.
+        if args.layout and (args.arm is not parser.get_default("arm") or args.cameras):
+            raise ValueError("--layout supplies the components, omit --arm and --camera")
         config = ConversionConfig(
+            layout=Layout.load(args.layout) if args.layout else None,
             export_dir=export_dir,
             output_root=output_root,
             repo_id=repo_id,
             task=args.task,
             task_prefixes=tuple(args.task_prefixes or ("cmd:", "task:")),
-            camera_components=tuple(args.cameras) if args.cameras else ("webcam-teleop",),
+            camera_components=tuple(args.cameras or DEFAULT_CAMERAS),
             arm_components=tuple(args.arm),
             grippers=tuple(args.grippers),
             gripper_key=args.gripper_key,

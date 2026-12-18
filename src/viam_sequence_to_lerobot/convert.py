@@ -1,6 +1,8 @@
 """Convert a Viam sequence export into a LeRobot v3 dataset.
 
-Mapping (Viam capture -> LeRobot feature):
+An optional layout samples configured camera and tabular fields at a fixed rate.
+
+Standard mapping (Viam capture -> LeRobot feature):
 - camera ``GetImages`` frames        -> ``observation.images.<camera>``, one
   feature per configured camera; the first camera defines the frame clock
 - ``action_space="joints"`` (default):
@@ -48,12 +50,15 @@ from PIL import Image
 
 from .align import align_streams, median_spacing
 from .export_reader import Sequence, SequenceExport, load_export
+from .layout import Layout, frame_tasks, sample
 from .pose import ACTION_NAMES, STATE_NAMES, pose_state, state_delta
 
 logger = logging.getLogger(__name__)
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 LOG_DATEFMT = "%H:%M:%S"
+DEFAULT_CAMERAS = ("webcam-teleop",)
+DEFAULT_ARMS = ("xarm",)
 
 
 class EpisodeSkip(Exception):
@@ -67,8 +72,8 @@ class ConversionConfig:
     repo_id: str
     task: str | None = None  # fallback for sequences without a task tag
     task_prefixes: tuple[str, ...] = ("cmd:", "task:")
-    camera_components: tuple[str, ...] = ("webcam-teleop",)
-    arm_components: tuple[str, ...] = ("xarm",)  # concatenated in order into state and action
+    camera_components: tuple[str, ...] = DEFAULT_CAMERAS
+    arm_components: tuple[str, ...] = DEFAULT_ARMS  # concatenated in order into state and action
     action_space: str = "joints"
     action_arm: str | None = None  # arm whose JointPositions at each tick is the action
     grippers: tuple[str, ...] = ()  # DoCommand-captured, one per arm, paired by position
@@ -81,7 +86,16 @@ class ConversionConfig:
     vcodec: str = "auto"  # lerobot codec name; "auto" prefers a hardware encoder
     workers: int | None = None  # writer processes; None picks from the codec and core count
 
+    layout: Layout | None = None
+
     def __post_init__(self) -> None:
+        if self.layout is not None:
+            if (self.arm_components != DEFAULT_ARMS or self.camera_components != DEFAULT_CAMERAS
+                    or self.grippers or self.action_arm or self.gripper_key != "position"
+                    or self.action_space != "joints"):
+                raise ValueError("layout defines its own cameras, state and action fields")
+            if self.fps <= 0 or not np.isfinite(self.tolerance_s) or self.tolerance_s < 0:
+                raise ValueError("layout needs positive fps and finite nonnegative tolerance_s")
         if not self.camera_components:
             raise ValueError("At least one camera component is required")
         if not self.task_prefixes or not all(self.task_prefixes):
@@ -137,6 +151,8 @@ class EpisodeFrames:
     actions: np.ndarray  # (n_frames, action_dim) float32
     # (component, width) per state/action segment, in vector order; empty in delta-ee mode.
     segments: tuple[tuple[str, int], ...] = ()
+    frame_tasks: list[str] | None = None
+    extra: dict[str, np.ndarray] = field(default_factory=dict)
 
     @property
     def n_frames(self) -> int:
@@ -264,7 +280,7 @@ def sequence_task(
 def build_episode(
     export: SequenceExport, sequence: Sequence, config: ConversionConfig
 ) -> EpisodeFrames:
-    """Align one sequence's streams onto the clock camera's ticks.
+    """Align one sequence onto the clock camera's ticks or a configured fixed-rate clock.
 
     Raises:
         EpisodeSkip: If the sequence has no resolvable task, a required
@@ -274,6 +290,18 @@ def build_episode(
             config error, not skipped).
     """
     task = sequence_task(sequence, config.task_prefixes, config.task)
+    if config.layout is not None:
+        try:
+            ticks, images, vectors = sample(export, sequence, config.layout, config.fps, config.tolerance_s)
+            labels = frame_tasks(sequence.tags, ticks, task)
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise EpisodeSkip(f"invalid capture: {exc}") from exc
+        return EpisodeFrames(
+            sequence=sequence, task=task, images=images,
+            states=vectors.pop("observation.state")[:-1], actions=vectors.pop("action")[1:],
+            segments=tuple((f.component, len(f.names)) for f in config.layout.state),
+            frame_tasks=labels, extra={key: values[:-1] for key, values in vectors.items()},
+        )
     camera_rows = {
         name: export.binary_rows(sequence.sequence_id, name)
         for name in config.camera_components
@@ -467,13 +495,13 @@ def _build_features(
     return features
 
 
-def _check_encoded_frames(dataset, n_added: int, config: ConversionConfig) -> None:
+def _check_encoded_frames(dataset, n_added: int, fps: int, image_shapes: dict) -> None:
     """Fail if the encoder wrote fewer frames than were added (backstop for drops)."""
     latest = dataset.meta.latest_episode
-    for camera in config.camera_components:
+    for camera in image_shapes:
         key = camera_feature_key(camera)
         duration = latest[f"videos/{key}/to_timestamp"][0] - latest[f"videos/{key}/from_timestamp"][0]
-        n_encoded = round(duration * config.fps)
+        n_encoded = round(duration * fps)
         if n_encoded != n_added:
             raise RuntimeError(
                 f"{key}: encoded {n_encoded} frames but {n_added} were added; "
@@ -523,6 +551,7 @@ def _write_episodes(
     dataset = BlockingDataset.create(
         repo_id=repo_id,
         fps=config.fps,
+        robot_type=config.layout.robot_type if config.layout else None,
         features=features,
         root=root,
         rgb_encoder=RGBEncoderConfig(vcodec=vcodec),
@@ -537,20 +566,22 @@ def _write_episodes(
             n_bad_images = 0
             for i in range(episode.n_frames):
                 frame_images = {}
-                for camera in config.camera_components:
+                for camera in image_shapes:
                     image = _load_image(episode.images[camera][i], config.image_size, config.image_pad)
                     if image.shape != image_shapes[camera]:
                         break
                     frame_images[camera_feature_key(camera)] = image
                 else:
-                    dataset.add_frame(
-                        {
-                            "observation.state": episode.states[i],
-                            "action": episode.actions[i],
-                            "task": episode.task,
-                            **frame_images,
-                        }
-                    )
+                    task = episode.frame_tasks[i] if episode.frame_tasks is not None else episode.task
+                    frame = {
+                        "observation.state": episode.states[i],
+                        "action": episode.actions[i],
+                        "task": task,
+                        **frame_images,
+                    }
+                    frame.update({k: v[i] for k, v in episode.extra.items()})
+                    dataset.add_frame(frame)
+                    summary.tasks_written.add(task)
                     n_added += 1
                     continue
                 n_bad_images += 1
@@ -565,10 +596,9 @@ def _write_episodes(
                 summary.skip(episode.sequence.sequence_id, "all frames rejected")
                 continue
             dataset.save_episode()
-            _check_encoded_frames(dataset, n_added, config)
+            _check_encoded_frames(dataset, n_added, config.fps, image_shapes)
             summary.episodes_written += 1
             summary.frames_written += n_added
-            summary.tasks_written.add(episode.task)
             logger.info(
                 "Saved episode %d/%d (%s): %d frames, tags=%s",
                 summary.episodes_written,
@@ -666,7 +696,10 @@ def convert(config: ConversionConfig) -> ConversionSummary:
         raise ValueError(f"No convertible episodes found in the export ({detail or 'no sequences'})")
     assert layout is not None
     segments, state_dim, action_dim = layout
-    if config.action_space == "delta-ee":
+    if config.layout is not None:
+        state_names = config.layout.names("observation.state")
+        action_names = config.layout.names("action")
+    elif config.action_space == "delta-ee":
         state_names, action_names = STATE_NAMES, ACTION_NAMES
     elif config.action_space == "ee" and len(config.arm_components) == 1:
         state_names = action_names = [*STATE_NAMES, *(["gripper"] if config.grippers else [])]
@@ -692,9 +725,13 @@ def convert(config: ConversionConfig) -> ConversionSummary:
 
     image_shapes = {
         camera: _load_image(episodes[0].images[camera][0], config.image_size, config.image_pad).shape
-        for camera in config.camera_components
+        for camera in episodes[0].images
     }
     features = _build_features(state_names, action_names, image_shapes)
+    if config.layout is not None:
+        for key in config.layout.extra:
+            names = config.layout.names(key)
+            features[key] = {"dtype": "float32", "shape": (len(names),), "names": names}
     # Imported here: see streaming.py for why lerobot must not load before logging is set up.
     from lerobot.configs.video import RGBEncoderConfig
 
