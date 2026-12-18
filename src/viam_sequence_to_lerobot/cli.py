@@ -7,7 +7,8 @@ import logging
 import sys
 from pathlib import Path
 
-from .convert import LOG_DATEFMT, LOG_FORMAT, ConversionConfig, convert
+from .convert import DEFAULT_ARMS, DEFAULT_CAMERAS, LOG_DATEFMT, LOG_FORMAT, ConversionConfig, convert
+from .layout import Layout
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +19,7 @@ example:
       --output-root ~/datasets/open-box-lerobot
 
 Each Viam sequence becomes one episode. Its task is the value of its
---task-prefix tag (default cmd: or task:), falling back to --task. The camera stream
+--task-prefix tag (default cmd: or task:), falling back to --task. By default, the first camera
 provides the frame clock; arm readings are matched to each frame by nearest
 timestamp. With --action-space joints (default), observation.state is the
 joint angles at each frame and action is the joint angles at the next frame.
@@ -92,6 +93,10 @@ def build_parser() -> argparse.ArgumentParser:
         "(default: viam/<export dir name>)",
     )
     parser.add_argument(
+        "--layout", type=Path, metavar="JSON",
+        help="read camera aliases and ordered tabular fields from JSON, sampling at --fps",
+    )
+    parser.add_argument(
         "--camera",
         metavar="COMPONENT",
         action="append",
@@ -106,7 +111,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--arm",
         metavar="COMPONENT",
         nargs="+",
-        default=["xarm"],
+        default=None,
         help="Viam arm component(s) whose JointPositions become observation.state and action; "
         "several arms are concatenated in order (default: xarm)",
     )
@@ -123,16 +128,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--gripper-key",
         default="position",
         help="numeric field of each gripper's captured DoCommand response (default: %(default)s)",
-    )
-    parser.add_argument(
-        "--input-layout", choices=("standard", "g2"), default="standard",
-        help="g2: left/right arms and grippers, head/left/right cameras, body, head and odometry "
-        "resampled at --fps with square padded images (224 by default)",
-    )
-    parser.add_argument(
-        "--base-target", choices=("velocity", "relative_pose"), default="velocity",
-        help="g2: velocity predicts the next measured state. relative_pose stores world pose targets "
-        "and base_origin for a pose-aware training reader",
     )
     parser.add_argument(
         "--action-space",
@@ -160,7 +155,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--fps",
         type=int,
         default=10,
-        help="capture rate of the export in frames per second; stored in the "
+        help="capture rate or the resampling rate with --layout, stored in the "
         "dataset metadata and used to time video playback during training "
         "(default: %(default)s)",
     )
@@ -168,10 +163,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--tolerance-s",
         type=float,
         metavar="SECONDS",
-        default=None,
+        default=0.05,
         help="maximum clock offset allowed when matching an arm reading or a "
         "non-clock camera frame to a clock tick; ticks with no match within "
-        "this window are dropped (default 0.05 s). G2 skips the whole sequence (default 0.15 s)",
+        "this window are dropped, or the entire episode with --layout (default: %(default)s)",
     )
     parser.add_argument(
         "--min-frames",
@@ -236,18 +231,19 @@ def main(argv: list[str] | None = None) -> int:
     repo_id = args.repo_id or f"viam/{export_dir.name}"
 
     try:
+        if args.layout and (args.arm or args.cameras):
+            raise ValueError("--layout supplies the components, omit --arm and --camera")
         config = ConversionConfig(
+            layout=Layout.load(args.layout) if args.layout else None,
             export_dir=export_dir,
             output_root=output_root,
             repo_id=repo_id,
             task=args.task,
             task_prefixes=tuple(args.task_prefixes or ("cmd:", "task:")),
-            camera_components=tuple(args.cameras) if args.cameras else ("webcam-teleop",),
-            arm_components=tuple(args.arm),
+            camera_components=tuple(args.cameras or DEFAULT_CAMERAS),
+            arm_components=tuple(args.arm or DEFAULT_ARMS),
             grippers=tuple(args.grippers),
             gripper_key=args.gripper_key,
-            input_layout=args.input_layout,
-            base_target=args.base_target,
             action_space=args.action_space,
             action_arm=args.action_arm,
             fps=args.fps,

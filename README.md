@@ -6,7 +6,7 @@ VLA policy (SmolVLA, pi0, ACT, ...).
 
 ## Before: capture and export from Viam
 
-1. **Capture** on your machine: each camera via `GetImages` and the arm(s) via
+1. **Capture** the streams in your [custom layout](#custom-capture-layouts) or use the standard setup with each camera via `GetImages` and the arm(s) via
    `JointPositions` (and grippers via `DoCommand`) (plus `EndPosition` if you want `--action-space delta-ee`),
    all at the same rate (e.g. 10 Hz). One recorded demonstration = one
    sequence.
@@ -99,44 +99,50 @@ The standard layout uses the following defaults. Run `--help` for all flags.
   workers roughly halve the run on an M-series Mac. Pass `--workers N` to
   override.
 
-### AgiBot G2 simulation
+### Custom capture layouts
 
-Pass arm and gripper names in left, right order. List the head camera first, then
-the left and right wrist cameras.
+Use `--layout` when you need a different set of sensors, camera aliases, units,
+or action channels. For example, a two-axis camera mount with an encoder and a
+range sensor can use the following `layout.json` file.
 
-```sh
-viam-seq-to-lerobot <export_dir> --input-layout g2 \
-    --arm arm-left arm-right --grippers gripper-left gripper-right \
-    --camera camera-mouth --camera camera-left-hand --camera camera-right-hand \
-    --fps 10 --image-size 224 --output-root ~/datasets/g2
+```json
+{
+  "cameras": {"view": "inspection-cam"},
+  "state": [
+    {"component": "mount", "method": "JointPositions", "path": "positions.values",
+     "names": ["pan", "tilt"]},
+    {"component": "ranger", "method": "Readings", "path": "readings.distance_mm",
+     "names": ["range_m"], "scale": 0.001}
+  ],
+  "action": [
+    {"component": "mount", "method": "JointPositions", "path": "positions.values",
+     "names": ["pan", "tilt"]}
+  ]
+}
 ```
 
-The G2 layout uses 11 capture streams. The three `GetImages` views become
-`head`, `left_wrist` and `right_wrist`, padded on the top and left to a square
-(224 pixels by default). The 26 state values, in order, are
+```sh
+viam-seq-to-lerobot <export_dir> --layout layout.json --fps 10 --tolerance-s 0.05
+```
 
-- Seven left arm joint angles followed by left jaw closure, then the same for the right.
-  Angles come from `JointPositions` in degrees and are stored in radians. Each
-  gripper uses `IsHoldingSomething` with `meta.jaw / meta.closed` clipped to [0, 1].
-- Five `body` and three `head` angles from `JointPositions`, also in radians.
-- Forward speed in m/s and yaw rate in rad/s from `odometry` (`LinearVelocity` Y
-  and `AngularVelocity` Z, with degrees/s converted to radians/s).
+- `cameras` maps each output view to a `GetImages` component. Here the video
+  feature is `observation.images.view`. Add `--image-size 224 --image-pad`
+  for square views. The optional `robot_type` string sets dataset metadata.
+- `state` reads the current tick. `action` reads the next tick and defaults to
+  the same fields as `state`. The last tick supplies targets only. Optional
+  `extra` maps additional feature names to lists of fields at the current tick.
+- Each field selects a scalar or vector by dotted payload path. Give one name
+  per value in order. Optional `divide_by` selects a scalar path in the same
+  reading, `scale` multiplies the result and `clip` bounds it to `[min, max]`.
+- Sampling uses a fixed clock at `--fps` over the common time interval. A
+  missing stream or a tick without a reading within `--tolerance-s` skips
+  the episode. A tag such as `stage_ms:2500:Lift` switches tasks 2.5 seconds
+  after sequence start.
 
-The converter samples at `--fps` over the common interval of all streams, with
-ticks relative to sequence start. It selects the nearest reading per stream and
-skips the sequence if any stream is missing or a tick exceeds `--tolerance-s`
-(150 ms by default for G2). A tag such as `stage_ms:2500:Lift the block` changes
-the sequence's task from 2.5 seconds onward.
-
-By default `action` holds the next measured state. **Use `--base-target relative_pose`
-only with a pose-aware training reader.** This option adds a twelfth stream,
-`base` / `DoCommand` with `get_true_pose`. The converter reads
-`docommand_output.pose` in MuJoCo world coordinates (mm and degrees) and stores
-`[y / 1000, -x / 1000, radians(theta)]` at the current tick in `base_origin`.
-The 27 action values are the next tick's 24 joint and gripper targets plus its
-**world pose**. The reader must express each future pose relative to the same
-window's starting pose before normalization. The origin stays out of the policy
-observation.
+In Python, pass `layout=Layout.load(Path("layout.json"))` to `ConversionConfig`
+or construct `Layout` and `Field` from `viam_sequence_to_lerobot.layout`.
+The layout supplies the components and action mapping. Omit the standard arm,
+camera, gripper and action options when using it.
 
 ## After: fine-tune and deploy
 

@@ -106,12 +106,13 @@ def test_arms_and_grippers(synthetic_export, tmp_path, monkeypatch):
     assert config.gripper_key == "width"
 
 
-def test_g2_pose_flags(synthetic_export, tmp_path, monkeypatch):
-    config = run_main(
-        synthetic_export, tmp_path, monkeypatch, "--input-layout", "g2", "--base-target", "relative_pose",
-        "--arm", "left", "right", "--grippers", "lg", "rg",
-        "--camera", "mouth", "--camera", "lw", "--camera", "rw",
-    )
-    assert config.input_layout == "g2"
-    assert config.base_target == "relative_pose"
-    assert config.camera_components == ("mouth", "lw", "rw")
+def test_layout_from_json(synthetic_export, tmp_path, monkeypatch):
+    path = tmp_path / "layout.json"
+    path.write_text('{"cameras":{"view":"cam"},"state":[{"component":"wheel","method":"Readings",'
+                    '"path":"speed","names":["velocity"]}]}')
+    config = run_main(synthetic_export, tmp_path, monkeypatch, "--layout", str(path))
+    assert config.layout.streams == [("wheel", "Readings")]
+    assert config.layout.names("action") == ["velocity"]
+    assert main([str(synthetic_export), "--layout", str(path), "--arm", "arm"]) == 1
+    path.write_text('{"state": [1]}')
+    assert main([str(synthetic_export), "--layout", str(path)]) == 1

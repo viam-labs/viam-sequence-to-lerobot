@@ -1,6 +1,8 @@
 """Convert a Viam sequence export into a LeRobot v3 dataset.
 
-Mapping (Viam capture -> LeRobot feature):
+An optional layout samples configured camera and tabular fields at a fixed rate.
+
+Standard mapping (Viam capture -> LeRobot feature):
 - camera ``GetImages`` frames        -> ``observation.images.<camera>``, one
   feature per configured camera; the first camera defines the frame clock
 - ``action_space="joints"`` (default):
@@ -48,12 +50,15 @@ from PIL import Image
 
 from .align import align_streams, median_spacing
 from .export_reader import Sequence, SequenceExport, load_export
+from .layout import Layout, frame_tasks, sample
 from .pose import ACTION_NAMES, STATE_NAMES, pose_state, state_delta
 
 logger = logging.getLogger(__name__)
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 LOG_DATEFMT = "%H:%M:%S"
+DEFAULT_CAMERAS = ("webcam-teleop",)
+DEFAULT_ARMS = ("xarm",)
 
 
 class EpisodeSkip(Exception):
@@ -67,44 +72,30 @@ class ConversionConfig:
     repo_id: str
     task: str | None = None  # fallback for sequences without a task tag
     task_prefixes: tuple[str, ...] = ("cmd:", "task:")
-    camera_components: tuple[str, ...] = ("webcam-teleop",)
-    arm_components: tuple[str, ...] = ("xarm",)  # concatenated in order into state and action
+    camera_components: tuple[str, ...] = DEFAULT_CAMERAS
+    arm_components: tuple[str, ...] = DEFAULT_ARMS  # concatenated in order into state and action
     action_space: str = "joints"
     action_arm: str | None = None  # arm whose JointPositions at each tick is the action
     grippers: tuple[str, ...] = ()  # DoCommand-captured, one per arm, paired by position
     gripper_key: str = "position"  # numeric field of each gripper's DoCommand response
     fps: int = 10
-    tolerance_s: float | None = None  # 0.05 for standard, 0.15 for G2
+    tolerance_s: float = 0.05
     min_frames: int = 10
     image_size: int | None = None
     image_pad: bool = False  # pad to image_size x image_size, black on the left and top
     vcodec: str = "auto"  # lerobot codec name; "auto" prefers a hardware encoder
     workers: int | None = None  # writer processes; None picks from the codec and core count
 
-    input_layout: str = "standard"
-    base_target: str = "velocity"
+    layout: Layout | None = None
 
     def __post_init__(self) -> None:
-        if self.input_layout not in ("standard", "g2"):
-            raise ValueError("input_layout must be standard or g2")
-        if self.base_target not in ("velocity", "relative_pose"):
-            raise ValueError("base_target must be velocity or relative_pose")
-        if self.tolerance_s is None:
-            object.__setattr__(self, "tolerance_s", 0.15 if self.input_layout == "g2" else 0.05)
-        if self.input_layout == "g2":
-            if (len(self.arm_components), len(self.grippers), len(self.camera_components)) != (2, 2, 3):
-                raise ValueError("g2 requires two arms, two grippers and three cameras")
-            if self.action_space != "joints" or self.action_arm or self.gripper_key != "position":
-                raise ValueError("g2 uses next joint targets and IsHoldingSomething gripper readings")
-            if set(self.arm_components) & {"body", "head"}:
-                raise ValueError("g2 reserves body and head for additional joint streams")
-            if self.fps <= 0 or self.tolerance_s < 0:
-                raise ValueError("g2 needs positive fps and nonnegative tolerance_s")
-            if self.image_size is None:
-                object.__setattr__(self, "image_size", 224)
-            object.__setattr__(self, "image_pad", True)
-        elif self.base_target != "velocity":
-            raise ValueError("relative_pose requires input_layout=g2")
+        if self.layout is not None:
+            if (self.arm_components != DEFAULT_ARMS or self.camera_components != DEFAULT_CAMERAS
+                    or self.grippers or self.action_arm or self.gripper_key != "position"
+                    or self.action_space != "joints"):
+                raise ValueError("layout defines its own cameras, state and action fields")
+            if self.fps <= 0 or not np.isfinite(self.tolerance_s) or self.tolerance_s < 0:
+                raise ValueError("layout needs positive fps and finite nonnegative tolerance_s")
         if not self.camera_components:
             raise ValueError("At least one camera component is required")
         if not self.task_prefixes or not all(self.task_prefixes):
@@ -161,7 +152,7 @@ class EpisodeFrames:
     # (component, width) per state/action segment, in vector order; empty in delta-ee mode.
     segments: tuple[tuple[str, int], ...] = ()
     frame_tasks: list[str] | None = None
-    base_origins: np.ndarray | None = None  # (n_frames, 3) world poses for relative targets
+    extra: dict[str, np.ndarray] = field(default_factory=dict)
 
     @property
     def n_frames(self) -> int:
@@ -289,7 +280,7 @@ def sequence_task(
 def build_episode(
     export: SequenceExport, sequence: Sequence, config: ConversionConfig
 ) -> EpisodeFrames:
-    """Align one sequence onto the clock camera's ticks or the G2 fixed-rate clock.
+    """Align one sequence onto the clock camera's ticks or a configured fixed-rate clock.
 
     Raises:
         EpisodeSkip: If the sequence has no resolvable task, a required
@@ -299,10 +290,18 @@ def build_episode(
             config error, not skipped).
     """
     task = sequence_task(sequence, config.task_prefixes, config.task)
-    if config.input_layout == "g2":
-        from . import g2
-
-        return g2.build_episode(export, sequence, config, task)
+    if config.layout is not None:
+        try:
+            ticks, images, vectors = sample(export, sequence, config.layout, config.fps, config.tolerance_s)
+            labels = frame_tasks(sequence.tags, ticks, task)
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise EpisodeSkip(f"invalid capture: {exc}") from exc
+        return EpisodeFrames(
+            sequence=sequence, task=task, images=images,
+            states=vectors.pop("observation.state")[:-1], actions=vectors.pop("action")[1:],
+            segments=tuple((f.component, len(f.names)) for f in config.layout.state),
+            frame_tasks=labels, extra={key: values[:-1] for key, values in vectors.items()},
+        )
     camera_rows = {
         name: export.binary_rows(sequence.sequence_id, name)
         for name in config.camera_components
@@ -552,7 +551,7 @@ def _write_episodes(
     dataset = BlockingDataset.create(
         repo_id=repo_id,
         fps=config.fps,
-        robot_type="agibot_g2" if config.input_layout == "g2" else None,
+        robot_type=config.layout.robot_type if config.layout else None,
         features=features,
         root=root,
         rgb_encoder=RGBEncoderConfig(vcodec=vcodec),
@@ -580,8 +579,7 @@ def _write_episodes(
                         "task": task,
                         **frame_images,
                     }
-                    if episode.base_origins is not None:
-                        frame["base_origin"] = episode.base_origins[i]
+                    frame.update({k: v[i] for k, v in episode.extra.items()})
                     dataset.add_frame(frame)
                     summary.tasks_written.add(task)
                     n_added += 1
@@ -698,11 +696,9 @@ def convert(config: ConversionConfig) -> ConversionSummary:
         raise ValueError(f"No convertible episodes found in the export ({detail or 'no sequences'})")
     assert layout is not None
     segments, state_dim, action_dim = layout
-    if config.input_layout == "g2":
-        from . import g2
-
-        state_names = g2.STATE_NAMES
-        action_names = g2.POSE_ACTION_NAMES if config.base_target == "relative_pose" else state_names
+    if config.layout is not None:
+        state_names = config.layout.names("observation.state")
+        action_names = config.layout.names("action")
     elif config.action_space == "delta-ee":
         state_names, action_names = STATE_NAMES, ACTION_NAMES
     elif config.action_space == "ee" and len(config.arm_components) == 1:
@@ -732,8 +728,10 @@ def convert(config: ConversionConfig) -> ConversionSummary:
         for camera in episodes[0].images
     }
     features = _build_features(state_names, action_names, image_shapes)
-    if config.base_target == "relative_pose":
-        features["base_origin"] = {"dtype": "float32", "shape": (3,), "names": ["x", "y", "yaw"]}
+    if config.layout is not None:
+        for key in config.layout.extra:
+            names = config.layout.names(key)
+            features[key] = {"dtype": "float32", "shape": (len(names),), "names": names}
     # Imported here: see streaming.py for why lerobot must not load before logging is set up.
     from lerobot.configs.video import RGBEncoderConfig
 
