@@ -111,7 +111,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--arm",
         metavar="COMPONENT",
         nargs="+",
-        default=None,
+        default=list(DEFAULT_ARMS),
         help="Viam arm component(s) whose JointPositions become observation.state and action; "
         "several arms are concatenated in order (default: xarm)",
     )
@@ -219,7 +219,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format=LOG_FORMAT,
@@ -231,7 +232,8 @@ def main(argv: list[str] | None = None) -> int:
     repo_id = args.repo_id or f"viam/{export_dir.name}"
 
     try:
-        if args.layout and (args.arm or args.cameras):
+        # argparse reuses the default list only when --arm was omitted.
+        if args.layout and (args.arm is not parser.get_default("arm") or args.cameras):
             raise ValueError("--layout supplies the components, omit --arm and --camera")
         config = ConversionConfig(
             layout=Layout.load(args.layout) if args.layout else None,
@@ -241,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
             task=args.task,
             task_prefixes=tuple(args.task_prefixes or ("cmd:", "task:")),
             camera_components=tuple(args.cameras or DEFAULT_CAMERAS),
-            arm_components=tuple(args.arm or DEFAULT_ARMS),
+            arm_components=tuple(args.arm),
             grippers=tuple(args.grippers),
             gripper_key=args.gripper_key,
             action_space=args.action_space,

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from viam_sequence_to_lerobot.cli import main
+from viam_sequence_to_lerobot.cli import build_parser, main
 from viam_sequence_to_lerobot.convert import ConversionSummary
 
 
@@ -92,6 +92,7 @@ def test_importing_convert_leaves_root_logging_alone():
 
 
 def test_arm_defaults_to_one_arm_without_grippers(synthetic_export, tmp_path, monkeypatch):
+    assert build_parser().parse_args([str(synthetic_export)]).arm == ["xarm"]
     config = run_main(synthetic_export, tmp_path, monkeypatch)
     assert (config.arm_components, config.grippers, config.gripper_key) == (("xarm",), (), "position")
 
@@ -114,5 +115,6 @@ def test_layout_from_json(synthetic_export, tmp_path, monkeypatch):
     assert config.layout.streams == [("wheel", "Readings")]
     assert config.layout.names("action") == ["velocity"]
     assert main([str(synthetic_export), "--layout", str(path), "--arm", "arm"]) == 1
+    assert main([str(synthetic_export), "--layout", str(path), "--arm", "xarm"]) == 1
     path.write_text('{"state": [1]}')
     assert main([str(synthetic_export), "--layout", str(path)]) == 1
