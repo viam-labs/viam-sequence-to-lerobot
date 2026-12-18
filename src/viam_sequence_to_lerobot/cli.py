@@ -125,6 +125,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="numeric field of each gripper's captured DoCommand response (default: %(default)s)",
     )
     parser.add_argument(
+        "--input-layout", choices=("standard", "g2"), default="standard",
+        help="g2: left/right arms and grippers, head/left/right cameras, body, head and odometry "
+        "resampled at --fps with square padded images (224 by default)",
+    )
+    parser.add_argument(
+        "--base-target", choices=("velocity", "relative_pose"), default="velocity",
+        help="g2: velocity predicts the next measured state. relative_pose stores world pose targets "
+        "and base_origin for a pose-aware training reader",
+    )
+    parser.add_argument(
         "--action-space",
         choices=("joints", "delta-ee", "ee"),
         default="joints",
@@ -158,10 +168,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--tolerance-s",
         type=float,
         metavar="SECONDS",
-        default=0.05,
+        default=None,
         help="maximum clock offset allowed when matching an arm reading or a "
         "non-clock camera frame to a clock tick; ticks with no match within "
-        "this window are dropped (default: %(default)s)",
+        "this window are dropped (default 0.05 s). G2 skips the whole sequence (default 0.15 s)",
     )
     parser.add_argument(
         "--min-frames",
@@ -236,6 +246,8 @@ def main(argv: list[str] | None = None) -> int:
             arm_components=tuple(args.arm),
             grippers=tuple(args.grippers),
             gripper_key=args.gripper_key,
+            input_layout=args.input_layout,
+            base_target=args.base_target,
             action_space=args.action_space,
             action_arm=args.action_arm,
             fps=args.fps,

@@ -32,7 +32,7 @@ viam-seq-to-lerobot <export_dir> \
     --output-root ~/datasets/open-box-lerobot
 ```
 
-Semantics (run `--help` for all flags):
+The standard layout uses the following defaults. Run `--help` for all flags.
 
 - Each episode's `task` is the value of the sequence's `cmd:` or `task:` tag
   with the prefix stripped (`cmd:open the box` → `"open the box"`; replace the
@@ -98,6 +98,45 @@ Semantics (run `--help` for all flags):
   cores, and about a third of the cores for hardware codecs, where four
   workers roughly halve the run on an M-series Mac. Pass `--workers N` to
   override.
+
+### AgiBot G2 simulation
+
+Pass arm and gripper names in left, right order. List the head camera first, then
+the left and right wrist cameras.
+
+```sh
+viam-seq-to-lerobot <export_dir> --input-layout g2 \
+    --arm arm-left arm-right --grippers gripper-left gripper-right \
+    --camera camera-mouth --camera camera-left-hand --camera camera-right-hand \
+    --fps 10 --image-size 224 --output-root ~/datasets/g2
+```
+
+The G2 layout uses 11 capture streams. The three `GetImages` views become
+`head`, `left_wrist` and `right_wrist`, padded on the top and left to a square
+(224 pixels by default). The 26 state values, in order, are
+
+- Seven left arm joint angles followed by left jaw closure, then the same for the right.
+  Angles come from `JointPositions` in degrees and are stored in radians. Each
+  gripper uses `IsHoldingSomething` with `meta.jaw / meta.closed` clipped to [0, 1].
+- Five `body` and three `head` angles from `JointPositions`, also in radians.
+- Forward speed in m/s and yaw rate in rad/s from `odometry` (`LinearVelocity` Y
+  and `AngularVelocity` Z, with degrees/s converted to radians/s).
+
+The converter samples at `--fps` over the common interval of all streams, with
+ticks relative to sequence start. It selects the nearest reading per stream and
+skips the sequence if any stream is missing or a tick exceeds `--tolerance-s`
+(150 ms by default for G2). A tag such as `stage_ms:2500:Lift the block` changes
+the sequence's task from 2.5 seconds onward.
+
+By default `action` holds the next measured state. **Use `--base-target relative_pose`
+only with a pose-aware training reader.** This option adds a twelfth stream,
+`base` / `DoCommand` with `get_true_pose`. The converter reads
+`docommand_output.pose` in MuJoCo world coordinates (mm and degrees) and stores
+`[y / 1000, -x / 1000, radians(theta)]` at the current tick in `base_origin`.
+The 27 action values are the next tick's 24 joint and gripper targets plus its
+**world pose**. The reader must express each future pose relative to the same
+window's starting pose before normalization. The origin stays out of the policy
+observation.
 
 ## After: fine-tune and deploy
 

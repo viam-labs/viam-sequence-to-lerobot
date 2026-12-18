@@ -104,3 +104,14 @@ def test_arms_and_grippers(synthetic_export, tmp_path, monkeypatch):
     assert config.arm_components == ("left-arm", "right-arm")
     assert config.grippers == ("left-gripper", "right-gripper")
     assert config.gripper_key == "width"
+
+
+def test_g2_pose_flags(synthetic_export, tmp_path, monkeypatch):
+    config = run_main(
+        synthetic_export, tmp_path, monkeypatch, "--input-layout", "g2", "--base-target", "relative_pose",
+        "--arm", "left", "right", "--grippers", "lg", "rg",
+        "--camera", "mouth", "--camera", "lw", "--camera", "rw",
+    )
+    assert config.input_layout == "g2"
+    assert config.base_target == "relative_pose"
+    assert config.camera_components == ("mouth", "lw", "rw")
